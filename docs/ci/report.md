@@ -64,7 +64,8 @@ Compute hours equal summed action minutes divided by 60. See the
   E2E shards. Shared API code, migrations, lockfile, config and unknown
   paths select all scripts. A change to one script selects it. Changes to
   the shared ledger scenario file select both of its sections. Merge groups
-  and main always select the full suite. Every shard uses disposable databases,
+  always select the full suite. The push to main that follows has the same
+  commit, so it runs only API checks. Every shard uses disposable databases,
   random order, and a replay artifact with exact coverage. Exact-base main
   artifacts supply later file weights. The local negative replay forced a
   wrong PR selection for an HTTP 201-to-202 regression. Full selection
