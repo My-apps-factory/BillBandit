@@ -19,6 +19,8 @@ concurrency:
 env:
   NEXT_TELEMETRY_DISABLED: '1'
 
+# The merge queue runs every job on the exact commit that then becomes main. The push to
+# main therefore runs only API checks, which also saves the dependency cache.
 jobs:
   checks:
     name: API checks
@@ -53,6 +55,7 @@ jobs:
 
   build:
     name: API build
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -77,14 +80,28 @@ jobs:
 
   image:
     name: API image
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
+          fetch-depth: 2
           filter: blob:none
           persist-credentials: false
+      # These folders never reach the image. Any other change builds it, and the
+      # merge queue always does.
+      - name: Check whether a pull request can change the image
+        id: inputs
+        if: github.event_name == 'pull_request'
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- . ':!BillBandit' ':!BillBandit-Raccoon-*' \
+            ':!docs' ':!mockups' ':!site' ':!specs' ':!*.md'; then
+            echo 'Nothing in this pull request reaches the API image. The merge queue builds it.' | tee -a "$GITHUB_STEP_SUMMARY"
+            echo 'unchanged=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Build the Railway Dockerfile
+        if: steps.inputs.outputs.unchanged != 'true'
         shell: bash
         run: |
           evidence="$RUNNER_TEMP/api-image"
@@ -94,14 +111,16 @@ jobs:
           /usr/bin/time -p -o "$evidence/build-time.txt" docker build \
             --platform linux/amd64 --progress plain --tag billbandit-api-ci "$context" \
             2>&1 | tee "$evidence/build.log"
-      - uses: ./.github/actions/api-toolchain
+      - if: steps.inputs.outputs.unchanged != 'true'
+        uses: ./.github/actions/api-toolchain
       - name: Run the image against empty and pre-migrated PostgreSQL
+        if: steps.inputs.outputs.unchanged != 'true'
         run: |
           /usr/bin/time -p -o "$RUNNER_TEMP/api-image/smoke-time.txt" \
             python3 .github/scripts/api-image-smoke.py --image billbandit-api-ci \
             --revision "$GITHUB_SHA" --evidence "$RUNNER_TEMP/api-image"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.inputs.outputs.unchanged != 'true' }}
         with:
           name: api-image
           path: ${{ runner.temp }}/api-image/
@@ -111,6 +130,7 @@ jobs:
 
   e2e:
     name: API E2E (${{ matrix.shard }})
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     strategy:
