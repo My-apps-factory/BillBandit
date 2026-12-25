@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: models-${{ github.event.pull_request.number || github.ref }}
@@ -62,14 +63,30 @@ jobs:
           done
           test "${#cases[@]}" -gt 0
           printf 'cases=%s\n' "${cases[*]}" >> "$GITHUB_OUTPUT"
+      # Main checks every model in full. Most merges leave the models alone, so accept an
+      # earlier full pass on main when the models, the runner script and this workflow are identical.
+      - name: Look for a full pass of the same models
+        id: passed
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MARKER: tla-full-pass-${{ matrix.lane }}-${{ hashFiles('specs/tla/**', '.github/workflows/model-ci.yml') }}
+        run: |
+          printf 'marker=%s\n' "$MARKER" >> "$GITHUB_OUTPUT"
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$MARKER" --jq \
+            '[.artifacts[] | select(.expired | not) | .workflow_run | select(.head_branch == "main" and .head_repository_id == .repository_id) | .id][0] // empty') || exit 0
+          if [[ -n "$run" ]]; then
+            echo "These models passed in full in $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" | tee -a "$GITHUB_STEP_SUMMARY"
+            printf 'run=%s\n' "$run" >> "$GITHUB_OUTPUT"
+          fi
       - name: Download pinned TLC
-        if: steps.select.outputs.cases != ''
+        if: steps.select.outputs.cases != '' && steps.passed.outputs.run == ''
         run: |
           mkdir -p .scratch/ci/tla
           curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o .scratch/ci/tla/tla2tools.jar
           printf '%s  %s\n' 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 .scratch/ci/tla/tla2tools.jar | sha256sum -c -
       - name: Check models
-        if: steps.select.outputs.cases != ''
+        if: steps.select.outputs.cases != '' && steps.passed.outputs.run == ''
         env:
           ONLY: ${{ steps.select.outputs.cases }}
           LANE: ${{ matrix.lane }}
@@ -93,7 +110,7 @@ jobs:
             "$ONLY" "$TLC_WORKERS" "$TLC_HEAP" "$TLC_FP_MEMORY" >> "$evidence/replay.txt"
           timeout "$limit" sh specs/tla/check-all.sh
       - name: Upload model evidence
-        if: ${{ !cancelled() && steps.select.outputs.cases != '' }}
+        if: ${{ !cancelled() && steps.select.outputs.cases != '' && steps.passed.outputs.run == '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: tla-${{ matrix.lane }}
@@ -104,3 +121,14 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
+      - name: Record the full pass
+        if: github.event_name == 'push' && steps.passed.outputs.run == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.passed.outputs.marker }}
+          path: |
+            .scratch/ci/tla/results.txt
+            .scratch/ci/tla/replay.txt
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
